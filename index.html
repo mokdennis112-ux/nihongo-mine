@@ -1190,50 +1190,109 @@
             if (input) input.classList.toggle('is-covered', !!covered);
         }
 
-        function playWordAudio(id) {
-            const v = state.vocabs.find(x => x.id === id);
-            if (!v) return;
-            const apple = isAppleMobile();
-            const fallback = v.word || v.reading || '';
-            if (!v.hasWordAudio) {
+        let playbackCtx = null;
+        let playbackSource = null;
+        let htmlPlayer = null;
+
+        function primePlayback() {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return null;
+            if (!playbackCtx || playbackCtx.state === 'closed') playbackCtx = new Ctx();
+            if (playbackCtx.state === 'suspended') playbackCtx.resume();
+            return playbackCtx;
+        }
+
+        function stopFilePlayback() {
+            if (htmlPlayer) {
+                htmlPlayer.pause();
+                try { htmlPlayer.currentTime = 0; } catch (e) {}
+            }
+            if (playbackSource) {
+                try { playbackSource.stop(); } catch (e) {}
+                try { playbackSource.disconnect(); } catch (e) {}
+                playbackSource = null;
+            }
+        }
+
+        function dataUrlToArrayBuffer(src) {
+            const comma = src.indexOf(',');
+            const meta = src.slice(0, comma);
+            const data = src.slice(comma + 1);
+            if (/;base64/i.test(meta)) {
+                const bin = atob(data);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                return bytes.buffer;
+            }
+            const text = decodeURIComponent(data);
+            const bytes = new Uint8Array(text.length);
+            for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+            return bytes.buffer;
+        }
+
+        function playHtmlAudio(src) {
+            if (window.speechSynthesis) window.speechSynthesis.cancel();
+            stopFilePlayback();
+            if (!htmlPlayer) {
+                htmlPlayer = new Audio();
+                htmlPlayer.setAttribute('playsinline', '');
+            }
+            htmlPlayer.src = src;
+            return htmlPlayer.play();
+        }
+
+        async function playDecoded(ctx, src) {
+            if (window.speechSynthesis) window.speechSynthesis.cancel();
+            const raw = src.startsWith('data:')
+                ? dataUrlToArrayBuffer(src)
+                : await (await fetch(src)).arrayBuffer();
+            const buffer = await ctx.decodeAudioData(raw.slice(0));
+            stopFilePlayback();
+            if (ctx.state === 'suspended') await ctx.resume();
+            const node = ctx.createBufferSource();
+            node.buffer = buffer;
+            node.connect(ctx.destination);
+            playbackSource = node;
+            node.onended = () => { if (playbackSource === node) playbackSource = null; };
+            node.start(0);
+        }
+
+        function playStoredAudio(id, kind, hasFile, fallback) {
+            if (!hasFile) {
                 speakJapanese(fallback);
                 return;
             }
-            if (apple) speakJapanese(fallback);
-            dbGetMedia(id, 'wordAudio').then((src) => {
+            const apple = isAppleMobile();
+            const ctx = apple ? primePlayback() : null;
+            if (window.speechSynthesis) window.speechSynthesis.cancel();
+            dbGetMedia(id, kind).then(async (src) => {
                 if (!src) {
-                    if (!apple) speakJapanese(fallback);
+                    speakJapanese(fallback);
                     return;
                 }
-                if (apple && window.speechSynthesis) window.speechSynthesis.cancel();
-                const audio = new Audio(src);
-                audio.setAttribute('playsinline', '');
-                const played = audio.play();
-                if (played && played.catch) played.catch(() => speakJapanese(fallback));
-            }).catch(() => { if (!apple) speakJapanese(fallback); });
+                try {
+                    if (ctx) await playDecoded(ctx, src);
+                    else await playHtmlAudio(src);
+                } catch (err) {
+                    try {
+                        await playHtmlAudio(src);
+                    } catch (err2) {
+                        speakJapanese(fallback);
+                    }
+                }
+            }).catch(() => speakJapanese(fallback));
+        }
+
+        function playWordAudio(id) {
+            const v = state.vocabs.find(x => x.id === id);
+            if (!v) return;
+            playStoredAudio(id, 'wordAudio', !!v.hasWordAudio, v.word || v.reading || '');
         }
 
         function playSentenceAudio(id) {
             const v = state.vocabs.find(x => x.id === id);
             if (!v) return;
-            const apple = isAppleMobile();
-            const fallback = v.sentence || '';
-            if (!v.hasAudio) {
-                speakJapanese(fallback);
-                return;
-            }
-            if (apple && fallback) speakJapanese(fallback);
-            dbGetMedia(id, 'audio').then((src) => {
-                if (!src) {
-                    if (!apple) speakJapanese(fallback);
-                    return;
-                }
-                if (apple && window.speechSynthesis) window.speechSynthesis.cancel();
-                const audio = new Audio(src);
-                audio.setAttribute('playsinline', '');
-                const played = audio.play();
-                if (played && played.catch) played.catch(() => speakJapanese(fallback));
-            }).catch(() => { if (!apple) speakJapanese(fallback); });
+            playStoredAudio(id, 'audio', !!v.hasAudio, v.sentence || '');
         }
 
         /* ==========================================================================
