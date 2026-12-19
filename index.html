@@ -1190,84 +1190,92 @@
             if (input) input.classList.toggle('is-covered', !!covered);
         }
 
-        let playbackCtx = null;
-        let playbackGain = null;
-        let playbackSource = null;
         let htmlPlayer = null;
-
-        function primePlayback() {
-            const Ctx = window.AudioContext || window.webkitAudioContext;
-            if (!Ctx) return null;
-            if (!playbackCtx || playbackCtx.state === 'closed') playbackCtx = new Ctx();
-            if (playbackCtx.state === 'suspended') playbackCtx.resume();
-            if (!playbackCtx._warm) {
-                const silence = playbackCtx.createBuffer(1, playbackCtx.sampleRate, playbackCtx.sampleRate);
-                const loop = playbackCtx.createBufferSource();
-                const quiet = playbackCtx.createGain();
-                quiet.gain.value = 0.0001;
-                loop.buffer = silence;
-                loop.loop = true;
-                loop.connect(quiet);
-                quiet.connect(playbackCtx.destination);
-                loop.start();
-                playbackCtx._warm = true;
-            }
-            return playbackCtx;
-        }
+        let htmlUrl = '';
+        let playToken = 0;
+        const leveledCache = new Map();
 
         function levelSpeech(buffer) {
-            const target = 0.16;
-            const win = Math.max(1, Math.floor(buffer.sampleRate * 0.08));
+            const target = 0.22;
+            const win = Math.max(1, Math.floor(buffer.sampleRate * 0.03));
             for (let c = 0; c < buffer.numberOfChannels; c++) {
                 const data = buffer.getChannelData(c);
-                let prevGain = 1;
+                const gains = [];
                 for (let i = 0; i < data.length; i += win) {
                     const end = Math.min(data.length, i + win);
                     let sum = 0;
                     for (let j = i; j < end; j++) sum += data[j] * data[j];
-                    const rms = Math.sqrt(sum / Math.max(1, end - i));
-                    let nextGain = rms < 0.012 ? Math.min(prevGain, 1) : target / rms;
-                    nextGain = Math.max(0.35, Math.min(5, nextGain));
-                    const len = end - i;
-                    for (let j = 0; j < len; j++) {
-                        const gain = prevGain + (nextGain - prevGain) * (j / len);
-                        let sample = data[i + j] * gain;
-                        if (sample > 0.92) sample = 0.92;
-                        else if (sample < -0.92) sample = -0.92;
-                        data[i + j] = sample;
+                    const rms = Math.sqrt(sum / (end - i));
+                    gains.push(rms < 0.012 ? 0 : Math.min(8, target / rms));
+                }
+                for (let n = 1; n < gains.length; n++) {
+                    if (!gains[n] || !gains[n - 1]) continue;
+                    gains[n] = gains[n - 1] * 0.25 + gains[n] * 0.75;
+                }
+                let n = 0;
+                for (let i = 0; i < data.length; i += win, n++) {
+                    const end = Math.min(data.length, i + win);
+                    const gain = gains[n] || 0;
+                    for (let j = i; j < end; j++) {
+                        let sample = data[j] * gain;
+                        if (sample > 0.94) sample = 0.94;
+                        else if (sample < -0.94) sample = -0.94;
+                        data[j] = sample;
                     }
-                    prevGain = nextGain;
                 }
             }
         }
 
-        function outputGain(ctx) {
-            if (!playbackGain || playbackGain.context !== ctx) {
-                playbackGain = ctx.createGain();
-                playbackGain.connect(ctx.destination);
+        function audioBufferToWavBlob(buffer, leadSeconds) {
+            const lead = Math.max(0, Math.floor((leadSeconds || 0) * buffer.sampleRate));
+            const channels = buffer.numberOfChannels;
+            const total = buffer.length + lead;
+            const block = channels * 2;
+            const dataSize = total * block;
+            const ab = new ArrayBuffer(44 + dataSize);
+            const view = new DataView(ab);
+            const write = (offset, text) => {
+                for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+            };
+            write(0, 'RIFF');
+            view.setUint32(4, 36 + dataSize, true);
+            write(8, 'WAVE');
+            write(12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, channels, true);
+            view.setUint32(24, buffer.sampleRate, true);
+            view.setUint32(28, buffer.sampleRate * block, true);
+            view.setUint16(32, block, true);
+            view.setUint16(34, 16, true);
+            write(36, 'data');
+            view.setUint32(40, dataSize, true);
+            const planes = [];
+            for (let c = 0; c < channels; c++) planes.push(buffer.getChannelData(c));
+            let offset = 44;
+            for (let i = 0; i < total; i++) {
+                const src = i - lead;
+                for (let c = 0; c < channels; c++) {
+                    let sample = src >= 0 ? planes[c][src] : 0;
+                    sample = Math.max(-1, Math.min(1, sample));
+                    view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
+                    offset += 2;
+                }
             }
-            const now = ctx.currentTime;
-            playbackGain.gain.cancelScheduledValues(now);
-            playbackGain.gain.setValueAtTime(1, now);
-            return playbackGain;
+            return new Blob([ab], { type: 'audio/wav' });
         }
 
         function releaseSpeech() {
             const synth = window.speechSynthesis;
             if (!synth || (!synth.speaking && !synth.pending)) return Promise.resolve();
             synth.cancel();
-            return new Promise((resolve) => setTimeout(resolve, 320));
+            return new Promise((resolve) => setTimeout(resolve, 450));
         }
 
         function stopFilePlayback() {
             if (htmlPlayer) {
                 htmlPlayer.pause();
                 try { htmlPlayer.currentTime = 0; } catch (e) {}
-            }
-            if (playbackSource) {
-                try { playbackSource.stop(); } catch (e) {}
-                try { playbackSource.disconnect(); } catch (e) {}
-                playbackSource = null;
             }
         }
 
@@ -1292,6 +1300,7 @@
             if (!htmlPlayer) {
                 htmlPlayer = new Audio();
                 htmlPlayer.setAttribute('playsinline', '');
+                htmlPlayer.setAttribute('webkit-playsinline', '');
             }
             htmlPlayer.volume = 1;
             htmlPlayer.muted = false;
@@ -1299,20 +1308,19 @@
             return htmlPlayer.play();
         }
 
-        async function playDecoded(ctx, src) {
+        async function makeEvenClip(src) {
             const raw = src.startsWith('data:')
                 ? dataUrlToArrayBuffer(src)
                 : await (await fetch(src)).arrayBuffer();
-            const buffer = await ctx.decodeAudioData(raw.slice(0));
-            levelSpeech(buffer);
-            stopFilePlayback();
-            if (ctx.state === 'suspended') await ctx.resume();
-            const node = ctx.createBufferSource();
-            node.buffer = buffer;
-            node.connect(outputGain(ctx));
-            playbackSource = node;
-            node.onended = () => { if (playbackSource === node) playbackSource = null; };
-            node.start(0);
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            const ctx = new Ctx();
+            try {
+                const buffer = await ctx.decodeAudioData(raw.slice(0));
+                levelSpeech(buffer);
+                return audioBufferToWavBlob(buffer, isAppleMobile() ? 0.45 : 0);
+            } finally {
+                if (ctx.close) ctx.close();
+            }
         }
 
         function playStoredAudio(id, kind, hasFile, fallback) {
@@ -1320,23 +1328,35 @@
                 speakJapanese(fallback);
                 return;
             }
-            const ctx = primePlayback();
+            const token = ++playToken;
             releaseSpeech().then(() => dbGetMedia(id, kind)).then(async (src) => {
+                if (token !== playToken) return;
                 if (!src) {
                     speakJapanese(fallback);
                     return;
                 }
                 try {
-                    if (ctx) await playDecoded(ctx, src);
-                    else await playHtmlAudio(src);
+                    const key = id + ':' + kind + ':' + src.length + ':' + src.slice(-24);
+                    let blob = leveledCache.get(key);
+                    if (!blob) {
+                        blob = await makeEvenClip(src);
+                        leveledCache.set(key, blob);
+                    }
+                    if (token !== playToken) return;
+                    if (htmlUrl) URL.revokeObjectURL(htmlUrl);
+                    htmlUrl = URL.createObjectURL(blob);
+                    await playHtmlAudio(htmlUrl);
                 } catch (err) {
+                    if (token !== playToken) return;
                     try {
                         await playHtmlAudio(src);
                     } catch (err2) {
                         speakJapanese(fallback);
                     }
                 }
-            }).catch(() => speakJapanese(fallback));
+            }).catch(() => {
+                if (token === playToken) speakJapanese(fallback);
+            });
         }
 
         function playWordAudio(id) {
