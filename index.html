@@ -1200,7 +1200,45 @@
             if (!Ctx) return null;
             if (!playbackCtx || playbackCtx.state === 'closed') playbackCtx = new Ctx();
             if (playbackCtx.state === 'suspended') playbackCtx.resume();
+            if (!playbackCtx._warm) {
+                const silence = playbackCtx.createBuffer(1, playbackCtx.sampleRate, playbackCtx.sampleRate);
+                const loop = playbackCtx.createBufferSource();
+                const quiet = playbackCtx.createGain();
+                quiet.gain.value = 0.0001;
+                loop.buffer = silence;
+                loop.loop = true;
+                loop.connect(quiet);
+                quiet.connect(playbackCtx.destination);
+                loop.start();
+                playbackCtx._warm = true;
+            }
             return playbackCtx;
+        }
+
+        function levelSpeech(buffer) {
+            const target = 0.16;
+            const win = Math.max(1, Math.floor(buffer.sampleRate * 0.08));
+            for (let c = 0; c < buffer.numberOfChannels; c++) {
+                const data = buffer.getChannelData(c);
+                let prevGain = 1;
+                for (let i = 0; i < data.length; i += win) {
+                    const end = Math.min(data.length, i + win);
+                    let sum = 0;
+                    for (let j = i; j < end; j++) sum += data[j] * data[j];
+                    const rms = Math.sqrt(sum / Math.max(1, end - i));
+                    let nextGain = rms < 0.012 ? Math.min(prevGain, 1) : target / rms;
+                    nextGain = Math.max(0.35, Math.min(5, nextGain));
+                    const len = end - i;
+                    for (let j = 0; j < len; j++) {
+                        const gain = prevGain + (nextGain - prevGain) * (j / len);
+                        let sample = data[i + j] * gain;
+                        if (sample > 0.92) sample = 0.92;
+                        else if (sample < -0.92) sample = -0.92;
+                        data[i + j] = sample;
+                    }
+                    prevGain = nextGain;
+                }
+            }
         }
 
         function outputGain(ctx) {
@@ -1212,20 +1250,6 @@
             playbackGain.gain.cancelScheduledValues(now);
             playbackGain.gain.setValueAtTime(1, now);
             return playbackGain;
-        }
-
-        function clipLevel(buffer) {
-            let peak = 0;
-            for (let c = 0; c < buffer.numberOfChannels; c++) {
-                const data = buffer.getChannelData(c);
-                const step = Math.max(1, Math.floor(data.length / 8000));
-                for (let i = 0; i < data.length; i += step) {
-                    const sample = Math.abs(data[i]);
-                    if (sample > peak) peak = sample;
-                }
-            }
-            if (peak < 0.02) return 1;
-            return Math.min(2.5, 0.85 / peak);
         }
 
         function releaseSpeech() {
@@ -1280,14 +1304,12 @@
                 ? dataUrlToArrayBuffer(src)
                 : await (await fetch(src)).arrayBuffer();
             const buffer = await ctx.decodeAudioData(raw.slice(0));
+            levelSpeech(buffer);
             stopFilePlayback();
             if (ctx.state === 'suspended') await ctx.resume();
             const node = ctx.createBufferSource();
-            const level = ctx.createGain();
-            level.gain.setValueAtTime(clipLevel(buffer), ctx.currentTime);
             node.buffer = buffer;
-            node.connect(level);
-            level.connect(outputGain(ctx));
+            node.connect(outputGain(ctx));
             playbackSource = node;
             node.onended = () => { if (playbackSource === node) playbackSource = null; };
             node.start(0);
@@ -1298,8 +1320,7 @@
                 speakJapanese(fallback);
                 return;
             }
-            const apple = isAppleMobile();
-            const ctx = apple ? primePlayback() : null;
+            const ctx = primePlayback();
             releaseSpeech().then(() => dbGetMedia(id, kind)).then(async (src) => {
                 if (!src) {
                     speakJapanese(fallback);
