@@ -1191,6 +1191,7 @@
         }
 
         let playbackCtx = null;
+        let playbackGain = null;
         let playbackSource = null;
         let htmlPlayer = null;
 
@@ -1200,6 +1201,38 @@
             if (!playbackCtx || playbackCtx.state === 'closed') playbackCtx = new Ctx();
             if (playbackCtx.state === 'suspended') playbackCtx.resume();
             return playbackCtx;
+        }
+
+        function outputGain(ctx) {
+            if (!playbackGain || playbackGain.context !== ctx) {
+                playbackGain = ctx.createGain();
+                playbackGain.connect(ctx.destination);
+            }
+            const now = ctx.currentTime;
+            playbackGain.gain.cancelScheduledValues(now);
+            playbackGain.gain.setValueAtTime(1, now);
+            return playbackGain;
+        }
+
+        function clipLevel(buffer) {
+            let peak = 0;
+            for (let c = 0; c < buffer.numberOfChannels; c++) {
+                const data = buffer.getChannelData(c);
+                const step = Math.max(1, Math.floor(data.length / 8000));
+                for (let i = 0; i < data.length; i += step) {
+                    const sample = Math.abs(data[i]);
+                    if (sample > peak) peak = sample;
+                }
+            }
+            if (peak < 0.02) return 1;
+            return Math.min(2.5, 0.85 / peak);
+        }
+
+        function releaseSpeech() {
+            const synth = window.speechSynthesis;
+            if (!synth || (!synth.speaking && !synth.pending)) return Promise.resolve();
+            synth.cancel();
+            return new Promise((resolve) => setTimeout(resolve, 320));
         }
 
         function stopFilePlayback() {
@@ -1231,18 +1264,18 @@
         }
 
         function playHtmlAudio(src) {
-            if (window.speechSynthesis) window.speechSynthesis.cancel();
             stopFilePlayback();
             if (!htmlPlayer) {
                 htmlPlayer = new Audio();
                 htmlPlayer.setAttribute('playsinline', '');
             }
+            htmlPlayer.volume = 1;
+            htmlPlayer.muted = false;
             htmlPlayer.src = src;
             return htmlPlayer.play();
         }
 
         async function playDecoded(ctx, src) {
-            if (window.speechSynthesis) window.speechSynthesis.cancel();
             const raw = src.startsWith('data:')
                 ? dataUrlToArrayBuffer(src)
                 : await (await fetch(src)).arrayBuffer();
@@ -1250,8 +1283,11 @@
             stopFilePlayback();
             if (ctx.state === 'suspended') await ctx.resume();
             const node = ctx.createBufferSource();
+            const level = ctx.createGain();
+            level.gain.setValueAtTime(clipLevel(buffer), ctx.currentTime);
             node.buffer = buffer;
-            node.connect(ctx.destination);
+            node.connect(level);
+            level.connect(outputGain(ctx));
             playbackSource = node;
             node.onended = () => { if (playbackSource === node) playbackSource = null; };
             node.start(0);
@@ -1264,8 +1300,7 @@
             }
             const apple = isAppleMobile();
             const ctx = apple ? primePlayback() : null;
-            if (window.speechSynthesis) window.speechSynthesis.cancel();
-            dbGetMedia(id, kind).then(async (src) => {
+            releaseSpeech().then(() => dbGetMedia(id, kind)).then(async (src) => {
                 if (!src) {
                     speakJapanese(fallback);
                     return;
