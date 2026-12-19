@@ -1190,48 +1190,17 @@
             if (input) input.classList.toggle('is-covered', !!covered);
         }
 
-        let htmlPlayer = null;
-        let htmlUrl = '';
+        let players = [null, null];
+        let activeSlot = 0;
         let playToken = 0;
-        const leveledCache = new Map();
+        let playersReady = false;
+        let silenceUrl = '';
 
-        function levelSpeech(buffer) {
-            const target = 0.22;
-            const win = Math.max(1, Math.floor(buffer.sampleRate * 0.03));
-            for (let c = 0; c < buffer.numberOfChannels; c++) {
-                const data = buffer.getChannelData(c);
-                const gains = [];
-                for (let i = 0; i < data.length; i += win) {
-                    const end = Math.min(data.length, i + win);
-                    let sum = 0;
-                    for (let j = i; j < end; j++) sum += data[j] * data[j];
-                    const rms = Math.sqrt(sum / (end - i));
-                    gains.push(rms < 0.012 ? 0 : Math.min(8, target / rms));
-                }
-                for (let n = 1; n < gains.length; n++) {
-                    if (!gains[n] || !gains[n - 1]) continue;
-                    gains[n] = gains[n - 1] * 0.25 + gains[n] * 0.75;
-                }
-                let n = 0;
-                for (let i = 0; i < data.length; i += win, n++) {
-                    const end = Math.min(data.length, i + win);
-                    const gain = gains[n] || 0;
-                    for (let j = i; j < end; j++) {
-                        let sample = data[j] * gain;
-                        if (sample > 0.94) sample = 0.94;
-                        else if (sample < -0.94) sample = -0.94;
-                        data[j] = sample;
-                    }
-                }
-            }
-        }
-
-        function audioBufferToWavBlob(buffer, leadSeconds) {
-            const lead = Math.max(0, Math.floor((leadSeconds || 0) * buffer.sampleRate));
-            const channels = buffer.numberOfChannels;
-            const total = buffer.length + lead;
-            const block = channels * 2;
-            const dataSize = total * block;
+        function makeSilenceUrl() {
+            if (silenceUrl) return silenceUrl;
+            const sampleRate = 8000;
+            const samples = 400;
+            const dataSize = samples * 2;
             const ab = new ArrayBuffer(44 + dataSize);
             const view = new DataView(ab);
             const write = (offset, text) => {
@@ -1243,84 +1212,94 @@
             write(12, 'fmt ');
             view.setUint32(16, 16, true);
             view.setUint16(20, 1, true);
-            view.setUint16(22, channels, true);
-            view.setUint32(24, buffer.sampleRate, true);
-            view.setUint32(28, buffer.sampleRate * block, true);
-            view.setUint16(32, block, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true);
+            view.setUint16(32, 2, true);
             view.setUint16(34, 16, true);
             write(36, 'data');
             view.setUint32(40, dataSize, true);
-            const planes = [];
-            for (let c = 0; c < channels; c++) planes.push(buffer.getChannelData(c));
-            let offset = 44;
-            for (let i = 0; i < total; i++) {
-                const src = i - lead;
-                for (let c = 0; c < channels; c++) {
-                    let sample = src >= 0 ? planes[c][src] : 0;
-                    sample = Math.max(-1, Math.min(1, sample));
-                    view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
-                    offset += 2;
+            silenceUrl = URL.createObjectURL(new Blob([ab], { type: 'audio/wav' }));
+            return silenceUrl;
+        }
+
+        function makePlayer() {
+            const audio = new Audio();
+            audio.setAttribute('playsinline', '');
+            audio.setAttribute('webkit-playsinline', '');
+            audio.preload = 'auto';
+            audio.volume = 1;
+            return audio;
+        }
+
+        function getPlayer(index) {
+            if (!players[index]) players[index] = makePlayer();
+            return players[index];
+        }
+
+        function unlockPlayers() {
+            if (playersReady) return Promise.resolve();
+            const url = makeSilenceUrl();
+            const tasks = [0, 1].map((index) => new Promise((resolve) => {
+                const audio = getPlayer(index);
+                let done = false;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    audio.removeEventListener('ended', finish);
+                    resolve();
+                };
+                audio.addEventListener('ended', finish);
+                audio.src = url;
+                audio.volume = 1;
+                audio.play().catch(finish);
+                setTimeout(finish, 180);
+            }));
+            return Promise.all(tasks).then(() => { playersReady = true; });
+        }
+
+        function finishPlayer(audio) {
+            if (!audio || audio.ended || audio.paused || !audio.src) return Promise.resolve();
+            return new Promise((resolve) => {
+                let done = false;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    audio.removeEventListener('ended', finish);
+                    audio.volume = 0;
+                    try { audio.pause(); } catch (e) {}
+                    resolve();
+                };
+                audio.addEventListener('ended', finish);
+                try {
+                    if (isFinite(audio.duration) && audio.duration > 0) audio.currentTime = audio.duration;
+                    else audio.pause();
+                } catch (e) {
+                    try { audio.pause(); } catch (err) {}
                 }
-            }
-            return new Blob([ab], { type: 'audio/wav' });
+                setTimeout(finish, 120);
+            });
         }
 
         function releaseSpeech() {
             const synth = window.speechSynthesis;
             if (!synth || (!synth.speaking && !synth.pending)) return Promise.resolve();
-            synth.cancel();
-            return new Promise((resolve) => setTimeout(resolve, 450));
-        }
-
-        function stopFilePlayback() {
-            if (htmlPlayer) {
-                htmlPlayer.pause();
-                try { htmlPlayer.currentTime = 0; } catch (e) {}
-            }
-        }
-
-        function dataUrlToArrayBuffer(src) {
-            const comma = src.indexOf(',');
-            const meta = src.slice(0, comma);
-            const data = src.slice(comma + 1);
-            if (/;base64/i.test(meta)) {
-                const bin = atob(data);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                return bytes.buffer;
-            }
-            const text = decodeURIComponent(data);
-            const bytes = new Uint8Array(text.length);
-            for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
-            return bytes.buffer;
+            try { synth.cancel(); } catch (e) {}
+            return new Promise((resolve) => setTimeout(resolve, 60));
         }
 
         function playHtmlAudio(src) {
-            stopFilePlayback();
-            if (!htmlPlayer) {
-                htmlPlayer = new Audio();
-                htmlPlayer.setAttribute('playsinline', '');
-                htmlPlayer.setAttribute('webkit-playsinline', '');
-            }
-            htmlPlayer.volume = 1;
-            htmlPlayer.muted = false;
-            htmlPlayer.src = src;
-            return htmlPlayer.play();
-        }
-
-        async function makeEvenClip(src) {
-            const raw = src.startsWith('data:')
-                ? dataUrlToArrayBuffer(src)
-                : await (await fetch(src)).arrayBuffer();
-            const Ctx = window.AudioContext || window.webkitAudioContext;
-            const ctx = new Ctx();
-            try {
-                const buffer = await ctx.decodeAudioData(raw.slice(0));
-                levelSpeech(buffer);
-                return audioBufferToWavBlob(buffer, isAppleMobile() ? 0.45 : 0);
-            } finally {
-                if (ctx.close) ctx.close();
-            }
+            const token = ++playToken;
+            return unlockPlayers().then(() => finishPlayer(players[activeSlot])).then(() => {
+                if (token !== playToken) return;
+                const next = activeSlot ^ 1;
+                const audio = getPlayer(next);
+                audio.volume = 1;
+                audio.muted = false;
+                audio.src = src;
+                activeSlot = next;
+                return audio.play();
+            });
         }
 
         function playStoredAudio(id, kind, hasFile, fallback) {
@@ -1336,23 +1315,9 @@
                     return;
                 }
                 try {
-                    const key = id + ':' + kind + ':' + src.length + ':' + src.slice(-24);
-                    let blob = leveledCache.get(key);
-                    if (!blob) {
-                        blob = await makeEvenClip(src);
-                        leveledCache.set(key, blob);
-                    }
-                    if (token !== playToken) return;
-                    if (htmlUrl) URL.revokeObjectURL(htmlUrl);
-                    htmlUrl = URL.createObjectURL(blob);
-                    await playHtmlAudio(htmlUrl);
+                    await playHtmlAudio(src);
                 } catch (err) {
-                    if (token !== playToken) return;
-                    try {
-                        await playHtmlAudio(src);
-                    } catch (err2) {
-                        speakJapanese(fallback);
-                    }
+                    if (token === playToken) speakJapanese(fallback);
                 }
             }).catch(() => {
                 if (token === playToken) speakJapanese(fallback);
