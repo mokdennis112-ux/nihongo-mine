@@ -497,7 +497,7 @@
                 <button onclick="prevFlashcard()" class="px-5 py-3 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 transition-all text-xs sm:text-sm flex items-center gap-2">
                     <i data-lucide="arrow-left" class="w-4 h-4"></i> 上一張
                 </button>
-                <button onclick="nextFlashcard()" class="px-5 py-3 rounded-2xl bg-sakura-500 hover:bg-sakura-600 text-white font-bold transition-all text-xs sm:text-sm flex items-center gap-2 shadow-md shadow-sakura-500/20">
+                <button onclick="flipFlashcard()" class="px-5 py-3 rounded-2xl bg-sakura-500 hover:bg-sakura-600 text-white font-bold transition-all text-xs sm:text-sm flex items-center gap-2 shadow-md shadow-sakura-500/20">
                     下一張 <i data-lucide="arrow-right" class="w-4 h-4"></i>
                 </button>
             </div>
@@ -1610,7 +1610,7 @@
 
             document.addEventListener('keydown', (e) => {
                 if (state.currentTab === 'cards') {
-                    if (e.key === 'ArrowRight') nextFlashcard();
+                    if (e.key === 'ArrowRight') flipFlashcard();
                     if (e.key === 'ArrowLeft') prevFlashcard();
                     if (e.key === ' ') {
                         e.preventDefault();
