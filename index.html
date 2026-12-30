@@ -420,20 +420,20 @@
 
                 <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
                     <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                        <input type="checkbox" id="fc-filter-starred" onchange="setupFlashcards()" class="rounded text-sakura-500 focus:ring-sakura-500">
+                        <input type="checkbox" id="fc-filter-starred" onchange="setupFlashcards(true)" class="rounded text-sakura-500 focus:ring-sakura-500">
                         <span>只看星標</span>
                     </label>
 
                     <div class="flex items-center gap-1 flex-wrap bg-slate-50 dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
                         <i data-lucide="calendar" class="w-3.5 h-3.5 text-slate-400"></i>
                         <span class="text-[10px] text-slate-400 font-semibold">由</span>
-                        <input type="date" id="fc-filter-date" lang="en-GB" onchange="setupFlashcards()" class="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none">
+                        <input type="date" id="fc-filter-date" lang="en-GB" onchange="setupFlashcards(true)" class="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none">
                         <span class="text-[10px] text-slate-400 font-semibold">至</span>
-                        <input type="date" id="fc-filter-date-end" lang="en-GB" onchange="setupFlashcards()" class="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none">
-                        <button type="button" onclick="document.getElementById('fc-filter-date').value=''; document.getElementById('fc-filter-date-end').value=''; setupFlashcards();" class="text-[10px] text-slate-400 hover:text-rose-500">重置</button>
+                        <input type="date" id="fc-filter-date-end" lang="en-GB" onchange="setupFlashcards(true)" class="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none">
+                        <button type="button" onclick="document.getElementById('fc-filter-date').value=''; document.getElementById('fc-filter-date-end').value=''; setupFlashcards(true);" class="text-[10px] text-slate-400 hover:text-rose-500">重置</button>
                     </div>
 
-                    <select id="fc-filter-pos" onchange="setupFlashcards()" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <select id="fc-filter-pos" onchange="setupFlashcards(true)" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200">
                         <option value="">所有詞性</option>
                         <option value="名詞">名詞</option>
                         <option value="動詞">動詞</option>
@@ -444,7 +444,7 @@
                         <option value="片語/短句">片語/短句</option>
                     </select>
 
-                    <select id="fc-filter-verb-type" onchange="setupFlashcards()" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    <select id="fc-filter-verb-type" onchange="setupFlashcards(true)" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200">
                         <option value="">所有動詞類型</option>
                         <option value="自動詞">自動詞</option>
                         <option value="他動詞">他動詞</option>
@@ -1258,51 +1258,33 @@
         function playWordAudio(id) {
             const v = state.vocabs.find(x => x.id === id);
             if (!v) return;
-            allowSoundInSilentMode();
-            const apple = isAppleMobile();
-            const fallback = v.word || v.reading || '';
-            if (!v.hasWordAudio) {
-                speakJapanese(fallback);
-                return;
-            }
-            if (apple) speakJapanese(fallback);
-            dbGetMedia(id, 'wordAudio').then((src) => {
-                if (!src) {
-                    if (!apple) speakJapanese(fallback);
-                    return;
-                }
-                if (apple && window.speechSynthesis) window.speechSynthesis.cancel();
-                allowSoundInSilentMode();
-                const audio = new Audio(src);
-                audio.setAttribute('playsinline', '');
-                const played = audio.play();
-                if (played && played.catch) played.catch(() => speakJapanese(fallback));
-            }).catch(() => { if (!apple) speakJapanese(fallback); });
+            playSavedClip(id, 'wordAudio', v.word || v.reading || '');
         }
 
         function playSentenceAudio(id) {
             const v = state.vocabs.find(x => x.id === id);
             if (!v) return;
-            const ctx = primeMediaContext();
-            const fallback = v.sentence || '';
-            if (!v.hasAudio) {
-                speakJapanese(fallback);
+            playSavedClip(id, 'audio', v.sentence || '');
+        }
+
+        const clipCache = new Map();
+
+        function playSavedClip(id, kind, fallback) {
+            primeMediaContext();
+            const key = id + ':' + kind;
+            const cached = clipCache.get(key);
+            if (cached) {
+                playMediaSrc(cached).catch(() => speakJapanese(fallback));
                 return;
             }
-            dbGetMedia(id, 'audio').then(async (src) => {
+            dbGetMedia(id, kind).then(async (src) => {
                 if (!src) {
                     speakJapanese(fallback);
                     return;
                 }
+                clipCache.set(key, src);
                 try {
-                    if (ctx) await playMediaSrc(src);
-                    else {
-                        allowSoundInSilentMode();
-                        const audio = new Audio(src);
-                        audio.setAttribute('playsinline', '');
-                        audio.volume = 1;
-                        await audio.play();
-                    }
+                    await playMediaSrc(src);
                 } catch (err) {
                     speakJapanese(fallback);
                 }
@@ -2499,28 +2481,46 @@
         let isPopupDrawing = false;
 
         function changeFcMode() {
+            if (fcSetupLock) {
+                state.fcMode = document.getElementById('fc-mode-select').value;
+                return;
+            }
             state.fcMode = document.getElementById('fc-mode-select').value;
             state.fcPageStep = 1;
             updateFlashcard();
         }
 
-        function setupFlashcards() {
-            const fcStarred = document.getElementById('fc-filter-starred')?.checked;
-            const fcDate = document.getElementById('fc-filter-date')?.value;
-            const fcDateEnd = document.getElementById('fc-filter-date-end')?.value;
-            const fcPos = document.getElementById('fc-filter-pos')?.value;
-            const fcVerbType = document.getElementById('fc-filter-verb-type')?.value;
+        let fcSetupLock = false;
 
-            state.fcDeck = state.vocabs.filter(v => {
-                if (fcStarred && !v.isStarred) return false;
-                if (!matchesDateFilter(v.createdAt, fcDate, fcDateEnd)) return false;
-                if (fcPos && v.pos !== fcPos) return false;
-                if (fcVerbType && v.verbType !== fcVerbType) return false;
-                return true;
-            });
+        function setupFlashcards(fromFilter) {
+            if (fcSetupLock) return;
+            fcSetupLock = true;
+            try {
+                if (!fromFilter) restoreFlashcardFilters();
 
-            restoreFlashcardPlace();
-            updateFlashcard();
+                const fcStarred = document.getElementById('fc-filter-starred')?.checked;
+                const fcDate = document.getElementById('fc-filter-date')?.value;
+                const fcDateEnd = document.getElementById('fc-filter-date-end')?.value;
+                const fcPos = document.getElementById('fc-filter-pos')?.value;
+                const fcVerbType = document.getElementById('fc-filter-verb-type')?.value;
+
+                state.fcDeck = state.vocabs.filter(v => {
+                    if (fcStarred && !v.isStarred) return false;
+                    if (!matchesDateFilter(v.createdAt, fcDate, fcDateEnd)) return false;
+                    if (fcPos && v.pos !== fcPos) return false;
+                    if (fcVerbType && v.verbType !== fcVerbType) return false;
+                    return true;
+                });
+
+                if (!fromFilter) restoreFlashcardPlace();
+                else {
+                    state.fcIndex = 0;
+                    state.fcPageStep = 1;
+                }
+                updateFlashcard();
+            } finally {
+                fcSetupLock = false;
+            }
         }
 
         function readFlashcardPlace() {
@@ -2538,8 +2538,31 @@
                 id: card ? card.id : '',
                 page: state.fcPageStep || 1,
                 mode: state.fcMode || 'chinese_front',
-                deck: state.fcDeck.map(v => v.id)
+                deck: state.fcDeck.map(v => v.id),
+                filters: {
+                    starred: !!document.getElementById('fc-filter-starred')?.checked,
+                    date: document.getElementById('fc-filter-date')?.value || '',
+                    dateEnd: document.getElementById('fc-filter-date-end')?.value || '',
+                    pos: document.getElementById('fc-filter-pos')?.value || '',
+                    verb: document.getElementById('fc-filter-verb-type')?.value || ''
+                }
             }));
+        }
+
+        function restoreFlashcardFilters() {
+            const place = readFlashcardPlace();
+            const filters = place.filters || {};
+            const assign = (id, value, isCheck) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                if (isCheck) el.checked = !!value;
+                else if (el.value !== (value || '')) el.value = value || '';
+            };
+            assign('fc-filter-starred', filters.starred, true);
+            assign('fc-filter-date', filters.date);
+            assign('fc-filter-date-end', filters.dateEnd);
+            assign('fc-filter-pos', filters.pos);
+            assign('fc-filter-verb-type', filters.verb);
         }
 
         function restoreFlashcardPlace() {
@@ -2547,12 +2570,12 @@
             if (place.mode) {
                 state.fcMode = place.mode;
                 const sel = document.getElementById('fc-mode-select');
-                if (sel) sel.value = place.mode;
+                if (sel && sel.value !== place.mode) sel.value = place.mode;
             }
-            const ids = new Set(state.fcDeck.map(v => v.id));
-            if (Array.isArray(place.deck) && place.deck.length === state.fcDeck.length && place.deck.every(id => ids.has(id))) {
+            if (Array.isArray(place.deck) && place.deck.length) {
                 const byId = new Map(state.fcDeck.map(v => [v.id, v]));
-                state.fcDeck = place.deck.map(id => byId.get(id)).filter(Boolean);
+                const ordered = place.deck.map(id => byId.get(id)).filter(Boolean);
+                if (ordered.length === state.fcDeck.length) state.fcDeck = ordered;
             }
             const idx = state.fcDeck.findIndex(v => v.id === place.id);
             state.fcIndex = idx >= 0 ? idx : 0;
@@ -2890,9 +2913,14 @@
         }
 
         function prevFlashcard() {
+            if (state.fcPageStep > 1) {
+                state.fcPageStep = 1;
+                updateFlashcard();
+                return;
+            }
             if (state.fcIndex > 0) state.fcIndex--;
             else state.fcIndex = state.fcDeck.length - 1;
-            state.fcPageStep = state.fcMode === 'chinese_front' ? 3 : 2;
+            state.fcPageStep = 1;
             updateFlashcard();
         }
 
