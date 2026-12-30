@@ -1190,9 +1190,75 @@
             if (input) input.classList.toggle('is-covered', !!covered);
         }
 
+        function allowSoundInSilentMode() {
+            try {
+                if (navigator.audioSession) navigator.audioSession.type = 'playback';
+            } catch (e) {}
+        }
+
+        let mediaCtx = null;
+        let mediaNode = null;
+
+        function primeMediaContext() {
+            allowSoundInSilentMode();
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return null;
+            if (!mediaCtx || mediaCtx.state === 'closed') mediaCtx = new Ctx();
+            if (mediaCtx.state === 'suspended') mediaCtx.resume();
+            return mediaCtx;
+        }
+
+        function stopMediaNode() {
+            if (!mediaNode) return;
+            try { mediaNode.stop(); } catch (e) {}
+            try { mediaNode.disconnect(); } catch (e) {}
+            mediaNode = null;
+        }
+
+        function dataUrlToArrayBuffer(src) {
+            const comma = src.indexOf(',');
+            const meta = src.slice(0, comma);
+            const data = src.slice(comma + 1);
+            if (/;base64/i.test(meta)) {
+                const bin = atob(data);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                return bytes.buffer;
+            }
+            const text = decodeURIComponent(data);
+            const bytes = new Uint8Array(text.length);
+            for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+            return bytes.buffer;
+        }
+
+        async function playMediaSrc(src) {
+            allowSoundInSilentMode();
+            const ctx = mediaCtx || primeMediaContext();
+            if (!ctx) {
+                const audio = new Audio(src);
+                audio.setAttribute('playsinline', '');
+                audio.volume = 1;
+                return audio.play();
+            }
+            const raw = src.startsWith('data:')
+                ? dataUrlToArrayBuffer(src)
+                : await (await fetch(src)).arrayBuffer();
+            const buffer = await ctx.decodeAudioData(raw.slice(0));
+            if (ctx.state === 'suspended') await ctx.resume();
+            allowSoundInSilentMode();
+            stopMediaNode();
+            const node = ctx.createBufferSource();
+            node.buffer = buffer;
+            node.connect(ctx.destination);
+            mediaNode = node;
+            node.onended = () => { if (mediaNode === node) mediaNode = null; };
+            node.start(0);
+        }
+
         function playWordAudio(id) {
             const v = state.vocabs.find(x => x.id === id);
             if (!v) return;
+            allowSoundInSilentMode();
             const apple = isAppleMobile();
             const fallback = v.word || v.reading || '';
             if (!v.hasWordAudio) {
@@ -1206,6 +1272,7 @@
                     return;
                 }
                 if (apple && window.speechSynthesis) window.speechSynthesis.cancel();
+                allowSoundInSilentMode();
                 const audio = new Audio(src);
                 audio.setAttribute('playsinline', '');
                 const played = audio.play();
@@ -1216,24 +1283,30 @@
         function playSentenceAudio(id) {
             const v = state.vocabs.find(x => x.id === id);
             if (!v) return;
-            const apple = isAppleMobile();
+            const ctx = primeMediaContext();
             const fallback = v.sentence || '';
             if (!v.hasAudio) {
                 speakJapanese(fallback);
                 return;
             }
-            if (apple && fallback) speakJapanese(fallback);
-            dbGetMedia(id, 'audio').then((src) => {
+            dbGetMedia(id, 'audio').then(async (src) => {
                 if (!src) {
-                    if (!apple) speakJapanese(fallback);
+                    speakJapanese(fallback);
                     return;
                 }
-                if (apple && window.speechSynthesis) window.speechSynthesis.cancel();
-                const audio = new Audio(src);
-                audio.setAttribute('playsinline', '');
-                const played = audio.play();
-                if (played && played.catch) played.catch(() => speakJapanese(fallback));
-            }).catch(() => { if (!apple) speakJapanese(fallback); });
+                try {
+                    if (ctx) await playMediaSrc(src);
+                    else {
+                        allowSoundInSilentMode();
+                        const audio = new Audio(src);
+                        audio.setAttribute('playsinline', '');
+                        audio.volume = 1;
+                        await audio.play();
+                    }
+                } catch (err) {
+                    speakJapanese(fallback);
+                }
+            }).catch(() => speakJapanese(fallback));
         }
 
         /* ==========================================================================
@@ -2446,9 +2519,46 @@
                 return true;
             });
 
-            state.fcIndex = 0;
-            state.fcPageStep = 1;
+            restoreFlashcardPlace();
             updateFlashcard();
+        }
+
+        function readFlashcardPlace() {
+            try {
+                return JSON.parse(localStorage.getItem('fc_place') || '{}') || {};
+            } catch (e) {
+                return {};
+            }
+        }
+
+        function saveFlashcardPlace() {
+            if (!state.fcDeck.length) return;
+            const card = state.fcDeck[state.fcIndex];
+            localStorage.setItem('fc_place', JSON.stringify({
+                id: card ? card.id : '',
+                page: state.fcPageStep || 1,
+                mode: state.fcMode || 'chinese_front',
+                deck: state.fcDeck.map(v => v.id)
+            }));
+        }
+
+        function restoreFlashcardPlace() {
+            const place = readFlashcardPlace();
+            if (place.mode) {
+                state.fcMode = place.mode;
+                const sel = document.getElementById('fc-mode-select');
+                if (sel) sel.value = place.mode;
+            }
+            const ids = new Set(state.fcDeck.map(v => v.id));
+            if (Array.isArray(place.deck) && place.deck.length === state.fcDeck.length && place.deck.every(id => ids.has(id))) {
+                const byId = new Map(state.fcDeck.map(v => [v.id, v]));
+                state.fcDeck = place.deck.map(id => byId.get(id)).filter(Boolean);
+            }
+            const idx = state.fcDeck.findIndex(v => v.id === place.id);
+            state.fcIndex = idx >= 0 ? idx : 0;
+            const maxPage = state.fcMode === 'chinese_front' ? 3 : 2;
+            const page = Number(place.page) || 1;
+            state.fcPageStep = idx >= 0 ? Math.min(maxPage, Math.max(1, page)) : 1;
         }
 
         function shuffleDeck() {
@@ -2769,6 +2879,7 @@
                 });
             }
             requestAnimationFrame(() => fitFlashcardBack());
+            saveFlashcardPlace();
         }
 
         function nextFlashcard() {
